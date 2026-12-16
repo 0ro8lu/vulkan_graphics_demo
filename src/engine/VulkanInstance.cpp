@@ -59,6 +59,9 @@ VulkanInstance::destroySurface(VkSurfaceKHR surface) const noexcept
   }
 }
 
+#include <algorithm>
+#include <ranges>
+
 void
 VulkanInstance::createInstance()
 {
@@ -74,7 +77,7 @@ VulkanInstance::createInstance()
   appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
   appInfo.pEngineName = "No Engine";
   appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
-  appInfo.apiVersion = VK_API_VERSION_1_0;
+  appInfo.apiVersion = VK_API_VERSION_1_4;
 
   VkInstanceCreateInfo createInfo{};
   createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -82,13 +85,24 @@ VulkanInstance::createInstance()
 
   auto extensions = getRequiredExtensions();
 
-#ifdef __APPLE__
-  extensions.emplace_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
-  extensions.emplace_back(
-    VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+  // Query supported instance extensions using modern C++ ranges
+  uint32_t extensionCount = 0;
+  vkEnumerateInstanceExtensionProperties(nullptr, &extensionCount, nullptr);
+  std::vector<VkExtensionProperties> availableExtensions(extensionCount);
+  vkEnumerateInstanceExtensionProperties(
+    nullptr, &extensionCount, availableExtensions.data());
 
-  createInfo.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-#endif
+  // Dynamically enable portability enumeration if available
+  bool hasPortabilityEnumeration = std::ranges::any_of(
+    availableExtensions, [](const VkExtensionProperties& ext) {
+      return std::string_view(ext.extensionName) ==
+             VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+    });
+
+  if (hasPortabilityEnumeration) {
+    extensions.emplace_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    createInfo.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+  }
 
   createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
   createInfo.ppEnabledExtensionNames = extensions.data();
@@ -150,22 +164,13 @@ VulkanInstance::checkValidationLayerSupport()
   std::vector<VkLayerProperties> availableLayers(layerCount);
   vkEnumerateInstanceLayerProperties(&layerCount, availableLayers.data());
 
-  for (const char* layerName : kValidationLayers) {
-    bool layerFound = false;
-
-    for (const auto& layerProperties : availableLayers) {
-      if (std::strcmp(layerName, layerProperties.layerName) == 0) {
-        layerFound = true;
-        break;
-      }
-    }
-
-    if (!layerFound) {
-      return false;
-    }
-  }
-
-  return true;
+  return std::ranges::all_of(
+    kValidationLayers, [&](std::string_view layerName) {
+      return std::ranges::any_of(
+        availableLayers, [&](const VkLayerProperties& layerProperties) {
+          return std::string_view(layerProperties.layerName) == layerName;
+        });
+    });
 }
 
 void

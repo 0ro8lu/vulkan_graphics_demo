@@ -17,11 +17,13 @@ BlinnPhongPass::BlinnPhongPass(const GpuDevice& device,
   , m_allocator(allocator)
   , m_samplerCache(samplerCache)
 {
-  createAttachments(attachmentConfig.width, attachmentConfig.height);
+  createAttachments(attachmentConfig.width,
+                    attachmentConfig.height,
+                    attachmentConfig.depthFormat);
 
   createRenderPass(attachmentConfig.depthFormat);
 
-  createFrameBuffer(attachmentConfig.depthImageView);
+  createFrameBuffer();
 
   createPipelines(layoutConfig);
 }
@@ -276,28 +278,32 @@ BlinnPhongPass::draw(VkCommandBuffer commandBuffer,
 }
 
 void
-BlinnPhongPass::recreateAttachments(int width,
-                                    int height,
-                                    VkImageView depthImageView)
+BlinnPhongPass::recreateAttachments(uint32_t width, uint32_t height)
 {
-  m_hdrAttachment->resize(width, height);
+  if (width == 0 || height == 0) {
+    return;
+  }
+
   vkDestroyFramebuffer(m_device.device(), m_hdrFramebuffer, nullptr);
-  createFrameBuffer(depthImageView);
+  m_hdrFramebuffer = VK_NULL_HANDLE;
+  m_hdrAttachment->resize(width, height);
+  m_depthAttachment->resize(width, height);
+  createFrameBuffer();
 }
 
 // TODO: this should be in Shadowmap Pass?
 void
 BlinnPhongPass::updateDescriptors(
-  const std::unique_ptr<FramebufferAttachment>& directionalShadowmap,
-  const std::unique_ptr<FramebufferAttachment>& spotPointShadowAtlas,
+  const FramebufferAttachment& directionalShadowmap,
+  const FramebufferAttachment& spotPointShadowAtlas,
   VkDescriptorSet shadowMapDescriptorSet)
 {
   {
     VkDescriptorImageInfo shadowMapImageInfo{};
     shadowMapImageInfo.imageLayout =
       VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-    shadowMapImageInfo.imageView = directionalShadowmap->getView();
-    shadowMapImageInfo.sampler = directionalShadowmap->getSampler();
+    shadowMapImageInfo.imageView = directionalShadowmap.getView();
+    shadowMapImageInfo.sampler = directionalShadowmap.getSampler();
 
     std::array<VkWriteDescriptorSet, 1> descriptorWrites{};
 
@@ -321,8 +327,8 @@ BlinnPhongPass::updateDescriptors(
     VkDescriptorImageInfo shadowAtlasImageInfo{};
     shadowAtlasImageInfo.imageLayout =
       VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-    shadowAtlasImageInfo.imageView = spotPointShadowAtlas->getView();
-    shadowAtlasImageInfo.sampler = spotPointShadowAtlas->getSampler();
+    shadowAtlasImageInfo.imageView = spotPointShadowAtlas.getView();
+    shadowAtlasImageInfo.sampler = spotPointShadowAtlas.getSampler();
 
     std::array<VkWriteDescriptorSet, 1> descriptorWrites{};
 
@@ -344,10 +350,10 @@ BlinnPhongPass::updateDescriptors(
 }
 
 void
-BlinnPhongPass::createFrameBuffer(VkImageView depthImageView)
+BlinnPhongPass::createFrameBuffer()
 {
   std::array<VkImageView, 2> attachments = { m_hdrAttachment->getView(),
-                                             depthImageView };
+                                          m_depthAttachment->getView() };
 
   VkFramebufferCreateInfo framebufferInfo{};
   framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
@@ -363,7 +369,9 @@ BlinnPhongPass::createFrameBuffer(VkImageView depthImageView)
 }
 
 void
-BlinnPhongPass::createAttachments(uint32_t width, uint32_t height)
+BlinnPhongPass::createAttachments(uint32_t width,
+                                  uint32_t height,
+                                  VkFormat depthFormat)
 {
   FramebufferAttachment::CreateInfo hdrInfo{};
   hdrInfo.width = width;
@@ -372,11 +380,18 @@ BlinnPhongPass::createAttachments(uint32_t width, uint32_t height)
   hdrInfo.layerCount = 1;
   hdrInfo.usage =
     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-  hdrInfo.device = &m_device;
   hdrInfo.allocator = &m_allocator;
   hdrInfo.samplerCache = &m_samplerCache;
   hdrInfo.samplerAddressMode = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   m_hdrAttachment = FramebufferAttachment::create(hdrInfo);
+
+  FramebufferAttachment::CreateInfo depthInfo{};
+  depthInfo.width = width;
+  depthInfo.height = height;
+  depthInfo.format = depthFormat;
+  depthInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+  depthInfo.allocator = &m_allocator;
+  m_depthAttachment = FramebufferAttachment::create(depthInfo);
 }
 
 void
@@ -420,16 +435,32 @@ BlinnPhongPass::createRenderPass(VkFormat depthFormat)
   subpass.pColorAttachments = &hdrAttachmentRef;
   subpass.pDepthStencilAttachment = &depthAttachmentRef;
 
-  VkSubpassDependency dependency{};
-  dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-  dependency.dstSubpass = 0;
-  dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-  dependency.srcAccessMask = 0;
-  dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-  dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+  std::array<VkSubpassDependency, 2> dependencies{};
+  // The attachments are shared between frames. Finish previous HDR sampling
+  // and depth writes before clearing/reusing them, even with initial UNDEFINED.
+  dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+  dependencies[0].dstSubpass = 0;
+  dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+  dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT |
+                                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+  dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+  dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
+  // Publish the HDR color attachment to the bright-point extraction pass.
+  dependencies[1].srcSubpass = 0;
+  dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+  dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+  dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 
   std::array<VkAttachmentDescription, 2> attachments = {
     hdrAttachmentDescription, depthAttachment
@@ -441,8 +472,8 @@ BlinnPhongPass::createRenderPass(VkFormat depthFormat)
   renderPassInfo.pAttachments = attachments.data();
   renderPassInfo.subpassCount = 1;
   renderPassInfo.pSubpasses = &subpass;
-  renderPassInfo.dependencyCount = 1;
-  renderPassInfo.pDependencies = &dependency;
+  renderPassInfo.dependencyCount = static_cast<uint32_t>(dependencies.size());
+  renderPassInfo.pDependencies = dependencies.data();
 
   VK_CHECK(vkCreateRenderPass(
     m_device.device(), &renderPassInfo, nullptr, &m_renderPass));

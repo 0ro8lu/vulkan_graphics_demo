@@ -7,7 +7,7 @@ class GpuDevice;
 class GpuAllocator;
 class SamplerCache;
 
-#include <memory>
+#include <optional>
 
 class ShadowMapPass
 {
@@ -27,13 +27,16 @@ public:
 
   void draw(VkCommandBuffer commandBuffer, const SceneRenderData& scene);
 
-  std::unique_ptr<FramebufferAttachment> m_directionalShadowMap = nullptr;
-  std::unique_ptr<FramebufferAttachment> m_spotPointShadowAtlas = nullptr;
-
-  VkFramebuffer m_directionalShadowMapFramebuffer;
-  VkRenderPass m_shadowMapRenderPass;
-
-  VkFramebuffer m_spotShadowMapFramebuffer;
+  [[nodiscard]] const FramebufferAttachment& directionalShadowMap()
+    const noexcept
+  {
+    return *m_directionalShadowMap;
+  }
+  [[nodiscard]] const FramebufferAttachment& spotPointShadowAtlas()
+    const noexcept
+  {
+    return *m_spotPointShadowAtlas;
+  }
 
   struct AttachmentConfig
   {
@@ -43,6 +46,11 @@ public:
   };
 
 private:
+  std::optional<FramebufferAttachment> m_directionalShadowMap;
+  std::optional<FramebufferAttachment> m_spotPointShadowAtlas;
+  VkFramebuffer m_directionalShadowMapFramebuffer{ VK_NULL_HANDLE };
+  VkRenderPass m_shadowMapRenderPass{ VK_NULL_HANDLE };
+  VkFramebuffer m_spotShadowMapFramebuffer{ VK_NULL_HANDLE };
   void createShadowMaps(VkFormat depthImageFormat);
 
   void createFrameBuffers();

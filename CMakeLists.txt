@@ -9,6 +9,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+set(GRAPHICS_DEMO_VALIDATION "AUTO" CACHE STRING "Vulkan validation: AUTO, ON, OFF")
+set_property(CACHE GRAPHICS_DEMO_VALIDATION PROPERTY STRINGS AUTO ON OFF)
+option(GRAPHICS_DEMO_PROFILING "Compile CPU/GPU profiling instrumentation" OFF)
+
 file(CREATE_LINK "${CMAKE_BINARY_DIR}/compile_commands.json"
       "${CMAKE_SOURCE_DIR}/compile_commands.json" SYMBOLIC)
 
@@ -75,6 +79,9 @@ find_package(Vulkan REQUIRED)
 
 # Sources
 file(GLOB_RECURSE COMMON_SOURCES CONFIGURE_DEPENDS "src/engine/*.cpp" "src/engine/*.h")
+if(NOT GRAPHICS_DEMO_PROFILING)
+    list(REMOVE_ITEM COMMON_SOURCES "${CMAKE_SOURCE_DIR}/src/engine/FrameProfiler.cpp")
+endif()
 
 # Automatic Shader Compilation
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
@@ -115,6 +122,16 @@ add_executable(${PROJECT_NAME}
 
 # Ensure shaders are compiled before the main target
 add_dependencies(${PROJECT_NAME} compile_shaders)
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+    GRAPHICS_DEMO_PROFILING=$<BOOL:${GRAPHICS_DEMO_PROFILING}>)
+
+if(GRAPHICS_DEMO_VALIDATION STREQUAL "ON")
+    target_compile_definitions(${PROJECT_NAME} PRIVATE GRAPHICS_DEMO_VALIDATION=1)
+elseif(GRAPHICS_DEMO_VALIDATION STREQUAL "OFF")
+    target_compile_definitions(${PROJECT_NAME} PRIVATE GRAPHICS_DEMO_VALIDATION=0)
+elseif(NOT GRAPHICS_DEMO_VALIDATION STREQUAL "AUTO")
+    message(FATAL_ERROR "GRAPHICS_DEMO_VALIDATION must be AUTO, ON, or OFF")
+endif()
 
 # Warning flags
 include(utils.cmake)

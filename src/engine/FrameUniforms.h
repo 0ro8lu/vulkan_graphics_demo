@@ -67,7 +67,6 @@ private:
 
   [[nodiscard]] VulkanBuffer createMappedBuffer(VkDeviceSize size,
                                                 VkBufferUsageFlags usage);
-  void destroyBuffer(VulkanBuffer& buffer) noexcept;
 
   const GpuDevice& m_device;
   const GpuAllocator& m_allocator;

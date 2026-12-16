@@ -7,13 +7,10 @@
 #include "engine/Error.h"
 #include "engine/VulkanCheck.h"
 
-VulkanSwapchain::VulkanSwapchain(Key,
-                                 const GpuDevice& device,
-                                 const GpuAllocator& allocator,
+VulkanSwapchain::VulkanSwapchain(const GpuDevice& device,
                                  VkSurfaceKHR surface,
                                  VkExtent2D initialExtent)
   : m_device(device)
-  , m_allocator(allocator)
   , m_surface(surface)
 {
   createVulkanSwapChain(initialExtent, VK_NULL_HANDLE);
@@ -65,8 +62,12 @@ VulkanSwapchain::querySwapChainSupport(VkPhysicalDevice device) const
 }
 
 void
-VulkanSwapchain::createSwapChainFrameBuffer()
+VulkanSwapchain::createFramebuffers(VkRenderPass renderPass)
 {
+  if (renderPass == VK_NULL_HANDLE || !swapChainFramebuffers.empty()) {
+    ReportFatalError("Framebuffer creation requires a render pass and no "
+                     "existing framebuffers");
+  }
   swapChainFramebuffers.resize(m_swapChainImageViews.size());
 
   for (size_t i = 0; i < m_swapChainImageViews.size(); i++) {
@@ -76,9 +77,8 @@ VulkanSwapchain::createSwapChainFrameBuffer()
 
     VkFramebufferCreateInfo framebufferInfo{};
     framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-    framebufferInfo.renderPass = drawingPass;
-    framebufferInfo.attachmentCount =
-      static_cast<uint32_t>(attachments.size());
+    framebufferInfo.renderPass = renderPass;
+    framebufferInfo.attachmentCount = static_cast<uint32_t>(attachments.size());
     framebufferInfo.pAttachments = attachments.data();
     framebufferInfo.width = swapChainExtent.width;
     framebufferInfo.height = swapChainExtent.height;
@@ -91,7 +91,7 @@ VulkanSwapchain::createSwapChainFrameBuffer()
   }
 }
 
-std::optional<uint32_t>
+std::optional<VulkanSwapchain::AcquiredImage>
 VulkanSwapchain::acquireNextImage(VkSemaphore imageAvailableSemaphore)
 {
   uint32_t imageIndex = 0;
@@ -102,13 +102,16 @@ VulkanSwapchain::acquireNextImage(VkSemaphore imageAvailableSemaphore)
                                           VK_NULL_HANDLE,
                                           &imageIndex);
 
-  if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
+  if (result == VK_ERROR_OUT_OF_DATE_KHR) {
     return std::nullopt;
-  } else if (result != VK_SUCCESS) {
+  } else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
     ReportFatalError("Failed to acquire swap chain image!");
   }
 
-  return imageIndex;
+  return AcquiredImage{
+    .index = imageIndex,
+    .suboptimal = result == VK_SUBOPTIMAL_KHR,
+  };
 }
 
 bool
@@ -192,7 +195,7 @@ VulkanSwapchain::createVulkanSwapChain(VkExtent2D extent,
   vkGetSwapchainImagesKHR(
     m_device.device(), m_swapChain, &imageCount, m_swapChainImages.data());
 
-  swapChainImageFormat = surfaceFormat.format;
+  m_format = surfaceFormat.format;
   swapChainExtent = actualExtent;
 
   // Create image views for swapchain
@@ -200,38 +203,21 @@ VulkanSwapchain::createVulkanSwapChain(VkExtent2D extent,
 
   for (size_t i = 0; i < m_swapChainImages.size(); i++) {
     m_swapChainImageViews[i] = m_device.createImageView(
-      m_swapChainImages[i], swapChainImageFormat, 1, VK_IMAGE_ASPECT_COLOR_BIT);
+      m_swapChainImages[i], m_format, 1, VK_IMAGE_ASPECT_COLOR_BIT);
   }
-
-  // Create depth resources using GpuDevice::findSupportedFormat
-  static constexpr auto kDepthCandidates = std::to_array<VkFormat>({
-    VK_FORMAT_D32_SFLOAT,
-    VK_FORMAT_D32_SFLOAT_S8_UINT,
-    VK_FORMAT_D24_UNORM_S8_UINT,
-  });
-
-  depthFormat = m_device.findSupportedFormat(
-    kDepthCandidates,
-    VK_IMAGE_TILING_OPTIMAL,
-    VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
-
-  m_depthImage =
-    m_allocator.createImage(swapChainExtent.width,
-                            swapChainExtent.height,
-                            depthFormat,
-                            1,
-                            VK_IMAGE_TILING_OPTIMAL,
-                            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                            m_depthAllocation);
-  depthImageView = m_device.createImageView(
-    m_depthImage, depthFormat, 1, VK_IMAGE_ASPECT_DEPTH_BIT);
 }
 
 void
-VulkanSwapchain::recreateSwapChain(VkExtent2D newExtent)
+VulkanSwapchain::recreateSwapChain(VkExtent2D newExtent,
+                                   VkRenderPass renderPass)
 {
   if (newExtent.width == 0 || newExtent.height == 0) {
     return;
+  }
+
+  if (renderPass == VK_NULL_HANDLE) {
+    ReportFatalError(
+      "Swapchain recreation requires a presentation render pass");
   }
 
   vkDeviceWaitIdle(m_device.device());
@@ -245,7 +231,7 @@ VulkanSwapchain::recreateSwapChain(VkExtent2D newExtent)
     vkDestroySwapchainKHR(m_device.device(), oldSwapchain, nullptr);
   }
 
-  createSwapChainFrameBuffer();
+  createFramebuffers(renderPass);
 }
 
 void
@@ -262,16 +248,7 @@ VulkanSwapchain::cleanTransientResources()
   m_swapChainImageViews.clear();
   m_swapChainImages.clear();
 
-  if (depthImageView != VK_NULL_HANDLE) {
-    m_device.destroyImageView(depthImageView);
-    depthImageView = VK_NULL_HANDLE;
-  }
 
-  if (m_depthImage != VK_NULL_HANDLE) {
-    m_allocator.destroyImage(m_depthImage, m_depthAllocation);
-    m_depthImage = VK_NULL_HANDLE;
-    m_depthAllocation = VK_NULL_HANDLE;
-  }
 }
 
 VkSurfaceFormatKHR

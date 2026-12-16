@@ -2,6 +2,7 @@
 #include "engine/GpuDevice.h"
 #include "engine/ImmediateCommands.h"
 #include "engine/ModelLoading/Model.h"
+#include "engine/ResourceManager.h"
 #include "engine/SamplerCache.h"
 #include "engine/VulkanCheck.h"
 
@@ -19,18 +20,15 @@ AssimpToGlmMatrix(const aiMatrix4x4& from);
 VkDescriptorSetLayout Model::s_textureLayout = VK_NULL_HANDLE;
 
 Model::Model(const std::string& filePath,
-             const GpuDevice& device,
-             const GpuAllocator& allocator,
-             const SamplerCache& samplerCache,
-             const ImmediateCommands& immediateCommands,
+             const ResourceManager& resourceManager,
              glm::vec3 pos,
              glm::vec3 rotationAxis,
              float rotationAngle,
              glm::vec3 scale)
-  : m_device(&device)
-  , m_allocator(&allocator)
-  , m_samplerCache(&samplerCache)
-  , m_immediateCommands(&immediateCommands)
+  : m_device(&resourceManager.m_device)
+  , m_allocator(&resourceManager.m_allocator)
+  , m_samplerCache(&resourceManager.m_samplerCache)
+  , m_immediateCommands(&resourceManager.m_immediateCommands)
 {
   m_modelMatrix = glm::translate(m_modelMatrix, pos);
   if (rotationAngle != 0) {
@@ -254,16 +252,14 @@ Model::processMesh(aiMesh* mesh,
   }
 
   std::string path = TEXTURE_PATH;
-  if (diffuseTexture.m_view == VK_NULL_HANDLE) {
-    diffuseTexture = Texture(*m_device,
-                             *m_allocator,
+  if (!diffuseTexture.isValid()) {
+    diffuseTexture = Texture(*m_allocator,
                              *m_samplerCache,
                              *m_immediateCommands,
                              path + "empty_diffuse.png");
   }
-  if (specularTexture.m_view == VK_NULL_HANDLE) {
-    specularTexture = Texture(*m_device,
-                              *m_allocator,
+  if (!specularTexture.isValid()) {
+    specularTexture = Texture(*m_allocator,
                               *m_samplerCache,
                               *m_immediateCommands,
                               path + "empty_specular.png");
@@ -305,8 +301,7 @@ Model::loadTexture(aiMaterial* material,
       // mHeight == 0 means the texture is compressed
       if (aiTexture->mHeight == 0) {
         // Compressed texture data
-        texture = Texture(*m_device,
-                          *m_allocator,
+        texture = Texture(*m_allocator,
                           *m_samplerCache,
                           *m_immediateCommands,
                           reinterpret_cast<unsigned char*>(aiTexture->pcData),
@@ -320,8 +315,7 @@ Model::loadTexture(aiMaterial* material,
       }
     } else {
       // Load texture from file path
-      texture = Texture(*m_device,
-                        *m_allocator,
+      texture = Texture(*m_allocator,
                         *m_samplerCache,
                         *m_immediateCommands,
                         str.C_Str());
@@ -393,7 +387,7 @@ Model::createVertexBuffer(VkDeviceSize bufferSize)
     bufferSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, BufferType::STAGING_BUFFER);
 
   memcpy(
-    stagingBuffer.mapped, m_vertices.data(), static_cast<size_t>(bufferSize));
+    stagingBuffer.mapped(), m_vertices.data(), static_cast<size_t>(bufferSize));
 
   m_vertexBuffer = m_allocator->createBuffer(
     bufferSize,
@@ -401,8 +395,7 @@ Model::createVertexBuffer(VkDeviceSize bufferSize)
     BufferType::GPU_BUFFER);
 
   m_immediateCommands->copyBuffer(
-    stagingBuffer.buffer, m_vertexBuffer.buffer, bufferSize);
-  m_allocator->destroyBuffer(stagingBuffer);
+    stagingBuffer.buffer(), m_vertexBuffer.buffer(), bufferSize);
 }
 
 void
@@ -412,7 +405,7 @@ Model::createIndexBuffer(VkDeviceSize bufferSize)
     bufferSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, BufferType::STAGING_BUFFER);
 
   memcpy(
-    stagingBuffer.mapped, m_indices.data(), static_cast<size_t>(bufferSize));
+    stagingBuffer.mapped(), m_indices.data(), static_cast<size_t>(bufferSize));
 
   m_indexBuffer = m_allocator->createBuffer(bufferSize,
                                             VK_BUFFER_USAGE_TRANSFER_DST_BIT |
@@ -420,18 +413,12 @@ Model::createIndexBuffer(VkDeviceSize bufferSize)
                                             BufferType::GPU_BUFFER);
 
   m_immediateCommands->copyBuffer(
-    stagingBuffer.buffer, m_indexBuffer.buffer, bufferSize);
-  m_allocator->destroyBuffer(stagingBuffer);
+    stagingBuffer.buffer(), m_indexBuffer.buffer(), bufferSize);
 }
 
 void
 Model::cleanup()
 {
-  if (m_allocator) {
-    m_allocator->destroyBuffer(m_vertexBuffer);
-    m_allocator->destroyBuffer(m_indexBuffer);
-  }
-
   if (m_device && m_descriptorPool != VK_NULL_HANDLE) {
     vkDestroyDescriptorPool(m_device->device(), m_descriptorPool, nullptr);
     m_descriptorPool = VK_NULL_HANDLE;

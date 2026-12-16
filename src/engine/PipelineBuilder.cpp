@@ -5,6 +5,9 @@
 
 PipelineBuilder::PipelineBuilder()
 {
+  m_shaderStages.reserve(2);
+  m_dynamicStates.reserve(2);
+
   // Input assembly default: Triangle List
   m_inputAssembly.sType =
     VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -246,20 +249,12 @@ PipelineBuilder::setRenderPass(VkRenderPass renderPass, uint32_t subpass)
   return *this;
 }
 
-PipelineBuilder&
-PipelineBuilder::setPipelineLayout(VkPipelineLayout layout)
-{
-  m_existingLayout = layout;
-  return *this;
-}
-
 PipelineResult
 PipelineBuilder::build(VkDevice device)
 {
   // 1. Shaders
-  std::array<VkPipelineShaderStageCreateInfo, 4> stageInfos{};
-  std::array<VkShaderModule, 4> modulesToDestroy{};
-  uint32_t stageCount = 0;
+  std::vector<VkPipelineShaderStageCreateInfo> stageInfos;
+  stageInfos.reserve(m_shaderStages.size());
 
   bool hasFragmentShader = false;
 
@@ -269,16 +264,13 @@ PipelineBuilder::build(VkDevice device)
     }
 
     VkShaderModule module = ShaderLoader::loadShaderModule(device, stage.name);
-    modulesToDestroy[stageCount] = module;
-
-    stageInfos[stageCount] = VkPipelineShaderStageCreateInfo{
+    stageInfos.push_back(VkPipelineShaderStageCreateInfo{
       .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
       .stage = stage.stage,
       .module = module,
       .pName = "main",
       .pSpecializationInfo = stage.specialization,
-    };
-    stageCount++;
+    });
 
     if (stage.stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
       hasFragmentShader = true;
@@ -317,8 +309,9 @@ PipelineBuilder::build(VkDevice device)
   const bool useDefaultAttachment =
     m_colorBlendAttachments.empty() && hasFragmentShader;
   const uint32_t blendAttachmentCount =
-    useDefaultAttachment ? 1u
-                         : static_cast<uint32_t>(m_colorBlendAttachments.size());
+    useDefaultAttachment
+      ? 1u
+      : static_cast<uint32_t>(m_colorBlendAttachments.size());
   const VkPipelineColorBlendAttachmentState* pBlendAttachments =
     useDefaultAttachment
       ? &defaultOpaqueAttachment
@@ -342,27 +335,23 @@ PipelineBuilder::build(VkDevice device)
 
   // 6. Pipeline Layout
   PipelineResult result{};
-  if (m_existingLayout != VK_NULL_HANDLE) {
-    result.layout = m_existingLayout;
-  } else {
-    VkPipelineLayoutCreateInfo pipelineLayoutInfo{
-      .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-      .setLayoutCount = static_cast<uint32_t>(m_descriptorSetLayouts.size()),
-      .pSetLayouts =
-        m_descriptorSetLayouts.empty() ? nullptr : m_descriptorSetLayouts.data(),
-      .pushConstantRangeCount =
-        static_cast<uint32_t>(m_pushConstantRanges.size()),
-      .pPushConstantRanges =
-        m_pushConstantRanges.empty() ? nullptr : m_pushConstantRanges.data(),
-    };
-    VK_CHECK(
-      vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &result.layout));
-  }
+  VkPipelineLayoutCreateInfo pipelineLayoutInfo{
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+    .setLayoutCount = static_cast<uint32_t>(m_descriptorSetLayouts.size()),
+    .pSetLayouts =
+      m_descriptorSetLayouts.empty() ? nullptr : m_descriptorSetLayouts.data(),
+    .pushConstantRangeCount =
+      static_cast<uint32_t>(m_pushConstantRanges.size()),
+    .pPushConstantRanges =
+      m_pushConstantRanges.empty() ? nullptr : m_pushConstantRanges.data(),
+  };
+  VK_CHECK(vkCreatePipelineLayout(
+    device, &pipelineLayoutInfo, nullptr, &result.layout));
 
   // 7. Graphics Pipeline Creation
   VkGraphicsPipelineCreateInfo pipelineInfo{
     .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-    .stageCount = stageCount,
+    .stageCount = static_cast<uint32_t>(stageInfos.size()),
     .pStages = stageInfos.data(),
     .pVertexInputState = &vertexInputInfo,
     .pInputAssemblyState = &m_inputAssembly,
@@ -383,8 +372,8 @@ PipelineBuilder::build(VkDevice device)
     device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &result.pipeline));
 
   // 8. Clean up temporary shader modules
-  for (uint32_t i = 0; i < stageCount; ++i) {
-    vkDestroyShaderModule(device, modulesToDestroy[i], nullptr);
+  for (const auto& stage : stageInfos) {
+    vkDestroyShaderModule(device, stage.module, nullptr);
   }
 
   return result;

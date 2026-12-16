@@ -5,10 +5,7 @@
 #include <vector>
 #include <vulkan/vulkan.h>
 
-#include "engine/GpuAllocator.h"
 #include "engine/GpuDevice.h"
-
-class Renderer;
 
 struct SwapChainSupportDetails
 {
@@ -20,15 +17,7 @@ struct SwapChainSupportDetails
 class VulkanSwapchain final
 {
 public:
-  class Key
-  {
-    friend class Renderer;
-    Key() = default;
-  };
-
-  explicit VulkanSwapchain(Key,
-                           const GpuDevice& device,
-                           const GpuAllocator& allocator,
+  explicit VulkanSwapchain(const GpuDevice& device,
                            VkSurfaceKHR surface,
                            VkExtent2D initialExtent);
   ~VulkanSwapchain();
@@ -38,10 +27,20 @@ public:
   VulkanSwapchain(VulkanSwapchain&&) = delete;
   VulkanSwapchain& operator=(VulkanSwapchain&&) = delete;
 
-  void recreateSwapChain(VkExtent2D newExtent);
-  void createSwapChainFrameBuffer();
+  // The render pass is borrowed for framebuffer creation; it is never owned
+  // or stored by the swapchain.
+  void recreateSwapChain(VkExtent2D newExtent, VkRenderPass renderPass);
+  void createFramebuffers(VkRenderPass renderPass);
 
-  [[nodiscard]] std::optional<uint32_t> acquireNextImage(
+  struct AcquiredImage
+  {
+    uint32_t index;
+    bool suboptimal;
+  };
+
+  // An empty result means OUT_OF_DATE: no image or semaphore signal to consume.
+  // A suboptimal result still owns an acquisition and must be submitted/presented.
+  [[nodiscard]] std::optional<AcquiredImage> acquireNextImage(
     VkSemaphore imageAvailableSemaphore);
 
   [[nodiscard]] bool present(uint32_t imageIndex, VkSemaphore waitSemaphore);
@@ -57,28 +56,27 @@ public:
   }
 
   [[nodiscard]] VkExtent2D extent() const noexcept { return swapChainExtent; }
-  [[nodiscard]] uint32_t width() const noexcept { return swapChainExtent.width; }
-  [[nodiscard]] uint32_t height() const noexcept { return swapChainExtent.height; }
+  [[nodiscard]] uint32_t width() const noexcept
+  {
+    return swapChainExtent.width;
+  }
+  [[nodiscard]] uint32_t height() const noexcept
+  {
+    return swapChainExtent.height;
+  }
 
-  VkRenderPass drawingPass{ VK_NULL_HANDLE };
-
-  VkImageView depthImageView{ VK_NULL_HANDLE };
-  VkFormat depthFormat{ VK_FORMAT_UNDEFINED };
-  VkFormat swapChainImageFormat{ VK_FORMAT_UNDEFINED };
+  [[nodiscard]] VkFormat format() const noexcept { return m_format; }
 
 private:
+  VkFormat m_format{ VK_FORMAT_UNDEFINED };
   std::vector<VkFramebuffer> swapChainFramebuffers{};
   VkExtent2D swapChainExtent{};
 
   const GpuDevice& m_device;
-  const GpuAllocator& m_allocator;
   VkSurfaceKHR m_surface{ VK_NULL_HANDLE };
 
   [[nodiscard]] SwapChainSupportDetails querySwapChainSupport(
     VkPhysicalDevice device) const;
-
-  VkImage m_depthImage{ VK_NULL_HANDLE };
-  VmaAllocation m_depthAllocation{ VK_NULL_HANDLE };
 
   VkSwapchainKHR m_swapChain{ VK_NULL_HANDLE };
   std::vector<VkImage> m_swapChainImages{};

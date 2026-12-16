@@ -5,18 +5,10 @@
 #include <array>
 #include <span>
 
-class Renderer;
-
 class GpuDevice final
 {
 public:
-  class Key
-  {
-    friend class Renderer;
-    Key() = default;
-  };
-
-  explicit GpuDevice(Key, VkInstance instance, VkSurfaceKHR surface);
+  explicit GpuDevice(VkInstance instance, VkSurfaceKHR surface);
   ~GpuDevice();
 
   GpuDevice(const GpuDevice&) = delete;
@@ -88,24 +80,24 @@ private:
   VkQueue m_graphicsQueue{ VK_NULL_HANDLE };
   VkQueue m_presentQueue{ VK_NULL_HANDLE };
   QueueFamilyIndices m_queueFamilies{};
+  bool m_portabilitySubsetSupported{ false };
 
   VkPhysicalDeviceProperties m_deviceProperties{};
   VkPhysicalDeviceFeatures m_deviceFeatures{};
   VkPhysicalDeviceMemoryProperties m_deviceMemoryProperties{};
 
-#ifdef __APPLE__
-  static constexpr auto kDeviceExtensions = std::to_array<const char*>({
-    VK_KHR_SWAPCHAIN_EXTENSION_NAME,
-    "VK_KHR_portability_subset",
-  });
-#else
-  static constexpr auto kDeviceExtensions = std::to_array<const char*>({
+  static constexpr auto kRequiredDeviceExtensions = std::to_array<const char*>({
     VK_KHR_SWAPCHAIN_EXTENSION_NAME,
   });
-#endif
 
   void selectPhysicalDevice(VkSurfaceKHR surface);
-  bool isDeviceSuitable(VkPhysicalDevice device, VkSurfaceKHR surface);
-  bool checkDeviceExtensionSupport(VkPhysicalDevice device);
-  void createLogicalDevice(VkSurfaceKHR surface);
+  [[nodiscard]] int32_t rateDeviceSuitability(
+    VkPhysicalDevice device,
+    VkSurfaceKHR surface,
+    QueueFamilyIndices& outIndices,
+    bool& outPortabilitySupported) const;
+  [[nodiscard]] bool checkDeviceExtensionSupport(
+    VkPhysicalDevice device,
+    std::span<const VkExtensionProperties> availableExtensions) const;
+  void createLogicalDevice();
 };

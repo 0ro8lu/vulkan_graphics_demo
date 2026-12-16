@@ -1,0 +1,12 @@
+In an effort to modernize and refactor this codebase to bring it to its highest potentials a proposal has been made to refactor the model-loading process of the engine. You role as an AI Model is to review the proposal and score it, suggesting changes, optimizations, best practices etc. DO NOT EDIT CODE. The proposal aims at decoupling Scene from vulkan-related objects, and thus the entire Model-Texture-Mesh chain.
+To do this, a ResourceManager class is going to be implemented. 
+The resource manager will be created inside Application, after Renderer has finished creating its vulkanContext object. 
+ResourceManager will borrow vulkanContext and use it for tasks i'll describe later.
+Scene will now take ownership of ResourceManager, and drop the vulkanContext argument, as it will not be needed anymore.
+Resource manager will now hold two, massive index and vertex buffers, with the help of VMA's virtual buffer functionality (or we can do it without the virtual buffers, we'll see, we're still drafting), replacing the per-model-object index and vertex buffer. 
+When asked to create a model, ResourceManager will return a dummy Model (meaning a SceneModel that only contains elements useful for scene, like a vector for positioning and maybe an ID) for scene, holding the glm::vertex for position and maybe some other properties, along with an ID.
+Meanwhile, resource manager will use the vkContext to populate a slice of vertex and index buffer during model instantiation from scene, and probably have the equivalent Vulkan version of the SceneModel, or maybe not and it will simply populate the buffers, we'll see
+
+That index will be used during render time. Instead of passing a scene reference to the renderer, maybe scene could pack an intermediary object made up of the camera, visible models (which for now will be all models, we'll implement culling later) visible lights etc, for the renderer to consume.
+When trying to render a model, its index will be extracted and used to get the vertex and index buffer slice from resource manager to render the object properly. This way, no more per-object vertex and index binding, should be more efficient.
+I still haven't gotten around how to handle textures yet... Suggestions for that? What do you think of this proposal? What are its weak spots, and how much work will that require given the current state of the codebase?

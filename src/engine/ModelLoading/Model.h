@@ -24,15 +24,13 @@ class GpuDevice;
 class GpuAllocator;
 class SamplerCache;
 class ImmediateCommands;
+class ResourceManager;
 
 class Model final
 {
 public:
   Model(const std::string& filePath,
-        const GpuDevice& device,
-        const GpuAllocator& allocator,
-        const SamplerCache& samplerCache,
-        const ImmediateCommands& immediateCommands,
+        const ResourceManager& resourceManager,
         glm::vec3 pos = glm::vec3(0),
         glm::vec3 rotationAxis = glm::vec3(0),
         float rotationAngle = 0.0f,

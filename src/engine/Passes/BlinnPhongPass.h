@@ -4,7 +4,7 @@
 
 struct SceneRenderData;
 
-#include <memory>
+#include <optional>
 
 class GpuDevice;
 class GpuAllocator;
@@ -34,23 +34,19 @@ public:
             VkDescriptorSet cameraUBODescriptorset,
             VkDescriptorSet lightsUBODescriptorset,
             VkDescriptorSet shadowMapDescriptorSet);
-  void recreateAttachments(int attachmentWidth,
-                           int attachmentHeight,
-                           VkImageView depthImageView);
-  void updateDescriptors(
-    const std::unique_ptr<FramebufferAttachment>& directionalShadowmap,
-    const std::unique_ptr<FramebufferAttachment>& spotPointShadowAtlas,
-    VkDescriptorSet shadowMapDescriptorSet);
+  void recreateAttachments(uint32_t attachmentWidth, uint32_t attachmentHeight);
+  void updateDescriptors(const FramebufferAttachment& directionalShadowmap,
+                         const FramebufferAttachment& spotPointShadowAtlas,
+                         VkDescriptorSet shadowMapDescriptorSet);
 
-  std::unique_ptr<FramebufferAttachment> m_hdrAttachment;
-
-  VkFramebuffer m_hdrFramebuffer;
-  VkRenderPass m_renderPass;
+  [[nodiscard]] const FramebufferAttachment& hdrAttachment() const noexcept
+  {
+    return *m_hdrAttachment;
+  }
 
   struct AttachmentConfig
   {
     VkFormat depthFormat;
-    VkImageView depthImageView;
     uint32_t width;
     uint32_t height;
   };
@@ -64,8 +60,15 @@ public:
   };
 
 private:
-  void createFrameBuffer(VkImageView depthImageView);
-  void createAttachments(uint32_t attachmentWidth, uint32_t attachmentHeight);
+  std::optional<FramebufferAttachment> m_hdrAttachment;
+  std::optional<FramebufferAttachment> m_depthAttachment;
+  VkFramebuffer m_hdrFramebuffer{ VK_NULL_HANDLE };
+  VkRenderPass m_renderPass{ VK_NULL_HANDLE };
+
+  void createFrameBuffer();
+  void createAttachments(uint32_t attachmentWidth,
+                         uint32_t attachmentHeight,
+                         VkFormat depthFormat);
   void createRenderPass(VkFormat depthImageFormat);
 
   VkPipeline m_blinnPhongPipeline;

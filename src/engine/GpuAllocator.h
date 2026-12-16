@@ -4,6 +4,9 @@
 
 class GpuDevice;
 
+// The device must outlive this allocator, which must outlive every resource it
+// creates. Creation returns a valid owner or terminates through
+// ReportFatalError/VK_CHECK.
 class GpuAllocator final
 {
 public:
@@ -23,22 +26,23 @@ public:
                                           VkBufferUsageFlags usage,
                                           BufferType bufferType) const;
 
-  void destroyBuffer(VulkanBuffer& buffer) const noexcept;
-  void destroyBuffer(VkBuffer buffer, VmaAllocation allocation) const noexcept;
-
   // --- Image management ---
 
-  [[nodiscard]] VkImage createImage(uint32_t width,
-                                    uint32_t height,
-                                    VkFormat format,
-                                    uint32_t layerCount,
-                                    VkImageTiling tiling,
-                                    VkImageUsageFlags usage,
-                                    VmaAllocation& allocation,
-                                    VkImageCreateFlags imageCreateFlags = 0,
-                                    uint32_t mipLevels = 1) const;
+  struct ImageCreateInfo
+  {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkImageUsageFlags usage = 0;
+    VkImageAspectFlags aspectFlags = VK_IMAGE_ASPECT_COLOR_BIT;
+    uint32_t mipLevels = 1;
+    uint32_t layerCount = 1;
+    VkImageTiling tiling = VK_IMAGE_TILING_OPTIMAL;
+    VkImageCreateFlags flags = 0;
+    VkImageViewType viewType = VK_IMAGE_VIEW_TYPE_2D;
+  };
 
-  void destroyImage(VkImage image, VmaAllocation allocation) const noexcept;
+  [[nodiscard]] VulkanImage createImage(const ImageCreateInfo& info) const;
 
 private:
   const GpuDevice& m_device;

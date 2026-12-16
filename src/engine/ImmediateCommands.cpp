@@ -11,8 +11,8 @@ ImmediateCommands::ImmediateCommands(const GpuDevice& device)
   poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
   poolInfo.queueFamilyIndex = m_device.queueFamilies().graphicsFamily.value();
 
-  VK_CHECK(vkCreateCommandPool(
-    m_device.device(), &poolInfo, nullptr, &m_commandPool));
+  VK_CHECK(
+    vkCreateCommandPool(m_device.device(), &poolInfo, nullptr, &m_commandPool));
 }
 
 ImmediateCommands::~ImmediateCommands()
@@ -70,5 +70,27 @@ ImmediateCommands::copyBuffer(VkBuffer srcBuffer,
     VkBufferCopy copyRegion{};
     copyRegion.size = size;
     vkCmdCopyBuffer(commandBuffer, srcBuffer, dstBuffer, 1, &copyRegion);
+
+    // Publish this upload to subsequent vertex and index reads on this queue.
+    VkBufferMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask =
+      VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer = dstBuffer;
+    barrier.offset = 0;
+    barrier.size = size;
+    vkCmdPipelineBarrier(commandBuffer,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                         0,
+                         0,
+                         nullptr,
+                         1,
+                         &barrier,
+                         0,
+                         nullptr);
   });
 }

@@ -1,9 +1,9 @@
 #pragma once
 
-#include "engine/FramebufferAttachment.h"
 #include "engine/FrameContext.h"
+#include "engine/FramebufferAttachment.h"
 
-#include <memory>
+#include <optional>
 
 class GpuDevice;
 class GpuAllocator;
@@ -27,18 +27,12 @@ public:
 
   void draw(const FrameContext& frameContext);
   void recreateAttachments(int width, int height);
-  void updateDescriptors(
-    const std::unique_ptr<FramebufferAttachment>& blinnPhongAttachment);
+  void updateDescriptors(const FramebufferAttachment& blinnPhongAttachment);
 
-  std::unique_ptr<FramebufferAttachment> m_brightSpotsAttachment;
-  std::unique_ptr<FramebufferAttachment> m_intermediateBloomAttachment;
-
-  VkFramebuffer m_brightPointFramebuffer{ VK_NULL_HANDLE };
-  VkFramebuffer m_horizontalBloomFramebuffer{ VK_NULL_HANDLE };
-
-  VkRenderPass m_brightPointRenderPass{ VK_NULL_HANDLE };
-  VkRenderPass m_horizontalBloomRenderPass{ VK_NULL_HANDLE };
-  VkRenderPass m_presentationRenderPass{ VK_NULL_HANDLE };
+  [[nodiscard]] VkRenderPass presentationRenderPass() const noexcept
+  {
+    return m_presentationRenderPass;
+  }
 
   struct AttachmentConfig
   {
@@ -48,6 +42,13 @@ public:
   };
 
 private:
+  std::optional<FramebufferAttachment> m_brightSpotsAttachment;
+  std::optional<FramebufferAttachment> m_intermediateBloomAttachment;
+  VkFramebuffer m_brightPointFramebuffer{ VK_NULL_HANDLE };
+  VkFramebuffer m_horizontalBloomFramebuffer{ VK_NULL_HANDLE };
+  VkRenderPass m_brightPointRenderPass{ VK_NULL_HANDLE };
+  VkRenderPass m_horizontalBloomRenderPass{ VK_NULL_HANDLE };
+  VkRenderPass m_presentationRenderPass{ VK_NULL_HANDLE };
   void createFrameBuffers();
   void createAttachments(uint32_t width, uint32_t height);
 

@@ -10,4 +10,5 @@ struct FrameContext
   VkFramebuffer backbuffer = VK_NULL_HANDLE;
   uint32_t currentFrame = 0;
   uint32_t imageIndex = 0;
+  bool swapchainSuboptimal = false;
 };

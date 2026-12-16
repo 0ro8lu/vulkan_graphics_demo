@@ -3,7 +3,7 @@
 #include "engine/Error.h"
 #include "engine/VulkanCheck.h"
 
-#include <cstring>
+#include <algorithm>
 #include <set>
 #include <string_view>
 #include <vector>
@@ -20,34 +20,55 @@ findQueueFamilies(VkPhysicalDevice device, VkSurfaceKHR surface)
   vkGetPhysicalDeviceQueueFamilyProperties(
     device, &queueFamilyCount, queueFamilies.data());
 
-  int i = 0;
-  for (const auto& queueFamily : queueFamilies) {
-    if (queueFamily.queueFlags & VK_QUEUE_GRAPHICS_BIT) {
-      indices.graphicsFamily = i;
-    }
-
+  // First pass: try to find a queue family that supports both graphics and
+  // presentation (if surface provided)
+  for (uint32_t i = 0; i < queueFamilyCount; ++i) {
+    const auto& queueFamily = queueFamilies[i];
     VkBool32 presentSupport = false;
-    vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface, &presentSupport);
-
-    if (presentSupport) {
-      indices.presentFamily = i;
+    if (surface != VK_NULL_HANDLE) {
+      vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface, &presentSupport);
     }
 
-    if (indices.isComplete()) {
-      break;
+    if (queueFamily.queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+      if (surface == VK_NULL_HANDLE || presentSupport) {
+        indices.graphicsFamily = i;
+        if (presentSupport) {
+          indices.presentFamily = i;
+        }
+        break;
+      }
     }
+  }
 
-    i++;
+  // If no combined family found, search independently
+  if (!indices.graphicsFamily.has_value()) {
+    for (uint32_t i = 0; i < queueFamilyCount; ++i) {
+      if (queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+        indices.graphicsFamily = i;
+        break;
+      }
+    }
+  }
+
+  if (surface != VK_NULL_HANDLE && !indices.presentFamily.has_value()) {
+    for (uint32_t i = 0; i < queueFamilyCount; ++i) {
+      VkBool32 presentSupport = false;
+      vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface, &presentSupport);
+      if (presentSupport) {
+        indices.presentFamily = i;
+        break;
+      }
+    }
   }
 
   return indices;
 }
 
-GpuDevice::GpuDevice(Key, VkInstance instance, VkSurfaceKHR surface)
+GpuDevice::GpuDevice(VkInstance instance, VkSurfaceKHR surface)
   : m_instance(instance)
 {
   selectPhysicalDevice(surface);
-  createLogicalDevice(surface);
+  createLogicalDevice();
 }
 
 GpuDevice::~GpuDevice()
@@ -80,17 +101,32 @@ GpuDevice::selectPhysicalDevice(VkSurfaceKHR surface)
   std::vector<VkPhysicalDevice> devices(deviceCount);
   vkEnumeratePhysicalDevices(m_instance, &deviceCount, devices.data());
 
+  VkPhysicalDevice bestDevice = VK_NULL_HANDLE;
+  int32_t bestScore = 0;
+  QueueFamilyIndices bestIndices{};
+  bool bestPortabilitySupported = false;
+
   for (const auto& device : devices) {
-    m_queueFamilies = findQueueFamilies(device, surface);
-    if (isDeviceSuitable(device, surface)) {
-      m_physicalDevice = device;
-      break;
+    QueueFamilyIndices indices{};
+    bool portabilitySupported = false;
+    int32_t score =
+      rateDeviceSuitability(device, surface, indices, portabilitySupported);
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestDevice = device;
+      bestIndices = indices;
+      bestPortabilitySupported = portabilitySupported;
     }
   }
 
-  if (m_physicalDevice == VK_NULL_HANDLE) {
+  if (bestDevice == VK_NULL_HANDLE || bestScore <= 0) {
     ReportFatalError("Failed to find a suitable GPU!");
   }
+
+  m_physicalDevice = bestDevice;
+  m_queueFamilies = bestIndices;
+  m_portabilitySubsetSupported = bestPortabilitySupported;
 
   vkGetPhysicalDeviceProperties(m_physicalDevice, &m_deviceProperties);
   vkGetPhysicalDeviceFeatures(m_physicalDevice, &m_deviceFeatures);
@@ -98,38 +134,18 @@ GpuDevice::selectPhysicalDevice(VkSurfaceKHR surface)
                                       &m_deviceMemoryProperties);
 }
 
-bool
-GpuDevice::isDeviceSuitable(VkPhysicalDevice device, VkSurfaceKHR surface)
+int32_t
+GpuDevice::rateDeviceSuitability(VkPhysicalDevice device,
+                                 VkSurfaceKHR surface,
+                                 QueueFamilyIndices& outIndices,
+                                 bool& outPortabilitySupported) const
 {
-  if (!m_queueFamilies.isComplete()) {
-    return false;
+  outIndices = findQueueFamilies(device, surface);
+  bool requirePresent = (surface != VK_NULL_HANDLE);
+  if (!outIndices.isComplete(requirePresent)) {
+    return 0;
   }
 
-  bool extensionsSupported = checkDeviceExtensionSupport(device);
-
-  bool swapChainAdequate = false;
-  if (extensionsSupported) {
-    uint32_t formatCount = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(
-      device, surface, &formatCount, nullptr);
-
-    uint32_t presentModeCount = 0;
-    vkGetPhysicalDeviceSurfacePresentModesKHR(
-      device, surface, &presentModeCount, nullptr);
-
-    swapChainAdequate = (formatCount != 0) && (presentModeCount != 0);
-  }
-
-  VkPhysicalDeviceFeatures supportedFeatures;
-  vkGetPhysicalDeviceFeatures(device, &supportedFeatures);
-
-  return extensionsSupported && swapChainAdequate &&
-         supportedFeatures.samplerAnisotropy;
-}
-
-bool
-GpuDevice::checkDeviceExtensionSupport(VkPhysicalDevice device)
-{
   uint32_t extensionCount = 0;
   vkEnumerateDeviceExtensionProperties(
     device, nullptr, &extensionCount, nullptr);
@@ -138,24 +154,91 @@ GpuDevice::checkDeviceExtensionSupport(VkPhysicalDevice device)
   vkEnumerateDeviceExtensionProperties(
     device, nullptr, &extensionCount, availableExtensions.data());
 
-  std::set<std::string_view> requiredExtensions(kDeviceExtensions.begin(),
-                                                kDeviceExtensions.end());
-
-  for (const auto& extension : availableExtensions) {
-    requiredExtensions.erase(extension.extensionName);
+  if (!checkDeviceExtensionSupport(device, availableExtensions)) {
+    return 0;
   }
 
-  return requiredExtensions.empty();
+  outPortabilitySupported = std::ranges::any_of(
+    availableExtensions, [](const VkExtensionProperties& ext) {
+      return std::string_view(ext.extensionName) == "VK_KHR_portability_subset";
+    });
+
+  if (surface != VK_NULL_HANDLE) {
+    uint32_t formatCount = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(
+      device, surface, &formatCount, nullptr);
+
+    uint32_t presentModeCount = 0;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(
+      device, surface, &presentModeCount, nullptr);
+
+    if (formatCount == 0 || presentModeCount == 0) {
+      return 0;
+    }
+  }
+
+  VkPhysicalDeviceFeatures supportedFeatures{};
+  vkGetPhysicalDeviceFeatures(device, &supportedFeatures);
+
+  if (!supportedFeatures.samplerAnisotropy) {
+    return 0;
+  }
+
+  // Base score for meeting all requirements
+  int32_t score = 1000;
+
+  VkPhysicalDeviceProperties properties{};
+  vkGetPhysicalDeviceProperties(device, &properties);
+
+  if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+    score += 10000;
+  } else if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+    score += 2000;
+  } else if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU) {
+    score += 1000;
+  } else if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+    score += 100;
+  }
+
+  // Weight VRAM heap size
+  VkPhysicalDeviceMemoryProperties memoryProperties{};
+  vkGetPhysicalDeviceMemoryProperties(device, &memoryProperties);
+  VkDeviceSize deviceLocalMemory = 0;
+  for (uint32_t i = 0; i < memoryProperties.memoryHeapCount; ++i) {
+    if (memoryProperties.memoryHeaps[i].flags &
+        VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+      deviceLocalMemory += memoryProperties.memoryHeaps[i].size;
+    }
+  }
+  score += static_cast<int32_t>(deviceLocalMemory / (16 * 1024 * 1024));
+
+  return score;
+}
+
+bool
+GpuDevice::checkDeviceExtensionSupport(
+  VkPhysicalDevice,
+  std::span<const VkExtensionProperties> availableExtensions) const
+{
+  return std::ranges::all_of(
+    kRequiredDeviceExtensions, [&](std::string_view required) {
+      return std::ranges::any_of(
+        availableExtensions, [&](const VkExtensionProperties& ext) {
+          return std::string_view(ext.extensionName) == required;
+        });
+    });
 }
 
 void
-GpuDevice::createLogicalDevice(VkSurfaceKHR)
+GpuDevice::createLogicalDevice()
 {
   std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
   std::set<uint32_t> uniqueQueueFamilies = {
     m_queueFamilies.graphicsFamily.value(),
-    m_queueFamilies.presentFamily.value()
   };
+  if (m_queueFamilies.presentFamily.has_value()) {
+    uniqueQueueFamilies.insert(m_queueFamilies.presentFamily.value());
+  }
 
   float queuePriority = 1.0f;
   for (uint32_t queueFamily : uniqueQueueFamilies) {
@@ -170,6 +253,12 @@ GpuDevice::createLogicalDevice(VkSurfaceKHR)
   VkPhysicalDeviceFeatures enabledDeviceFeatures{};
   enabledDeviceFeatures.samplerAnisotropy = VK_TRUE;
 
+  std::vector<const char*> enabledExtensions(kRequiredDeviceExtensions.begin(),
+                                             kRequiredDeviceExtensions.end());
+  if (m_portabilitySubsetSupported) {
+    enabledExtensions.push_back("VK_KHR_portability_subset");
+  }
+
   VkDeviceCreateInfo createInfo{};
   createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
   createInfo.pEnabledFeatures = &enabledDeviceFeatures;
@@ -177,16 +266,18 @@ GpuDevice::createLogicalDevice(VkSurfaceKHR)
     static_cast<uint32_t>(queueCreateInfos.size());
   createInfo.pQueueCreateInfos = queueCreateInfos.data();
   createInfo.enabledExtensionCount =
-    static_cast<uint32_t>(kDeviceExtensions.size());
-  createInfo.ppEnabledExtensionNames = kDeviceExtensions.data();
+    static_cast<uint32_t>(enabledExtensions.size());
+  createInfo.ppEnabledExtensionNames = enabledExtensions.data();
   createInfo.enabledLayerCount = 0;
 
   VK_CHECK(vkCreateDevice(m_physicalDevice, &createInfo, nullptr, &m_device));
 
   vkGetDeviceQueue(
     m_device, m_queueFamilies.graphicsFamily.value(), 0, &m_graphicsQueue);
-  vkGetDeviceQueue(
-    m_device, m_queueFamilies.presentFamily.value(), 0, &m_presentQueue);
+  if (m_queueFamilies.presentFamily.has_value()) {
+    vkGetDeviceQueue(
+      m_device, m_queueFamilies.presentFamily.value(), 0, &m_presentQueue);
+  }
 }
 
 VkFormat

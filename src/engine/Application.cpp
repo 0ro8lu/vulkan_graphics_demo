@@ -6,6 +6,8 @@
 
 #include <chrono>
 #include <format>
+#include <memory>
+#include <utility>
 
 Application::Application(uint32_t width,
                          uint32_t height,
@@ -21,22 +23,55 @@ Application::Application(uint32_t width,
   });
 
   m_renderer = std::make_unique<Renderer>(*m_window);
-  m_scene = std::make_unique<Scene>(m_renderer->device(),
-                                    m_renderer->allocator(),
-                                    m_renderer->samplerCache(),
-                                    m_renderer->immediateCommands());
-  m_renderer->buildRenderGraph();
+
+  m_scene =
+    std::make_unique<Scene>(ResourceManager(m_renderer->device(),
+                                            m_renderer->allocator(),
+                                            m_renderer->immediateCommands(),
+                                            m_renderer->samplerCache()));
+
+  m_renderer->initializeRendering();
 
   const auto initialSize = m_window->framebufferSize();
   m_scene->m_camera->resizeCamera(initialSize.width, initialSize.height);
 
-  m_window->setResizeCallback([this](uint32_t w, uint32_t h) {
-    if (w == 0 || h == 0) {
-      return;
-    }
-    m_scene->m_camera->resizeCamera(w, h);
-    m_renderer->onResize(w, h);
-  });
+  m_window->setResizeCallback(
+    [this](uint32_t w, uint32_t h) { requestResize(w, h); });
+}
+
+void
+Application::requestResize(uint32_t width,
+                           uint32_t height,
+                           bool forceRecreation) noexcept
+{
+  if (!m_pendingResize) {
+    m_pendingResize.emplace();
+  }
+  m_pendingResize->extent = { width, height };
+  // A window callback must not cancel an out-of-date/suboptimal recovery,
+  // even when the framebuffer size has not changed.
+  m_pendingResize->forceRecreation |= forceRecreation;
+}
+
+void
+Application::applyPendingResize()
+{
+  // Consume before recreating: callbacks during recreation become a new
+  // request for the next iteration rather than being cleared afterward.
+  const auto request = std::exchange(m_pendingResize, std::nullopt);
+  if (!request || request->extent.width == 0 || request->extent.height == 0) {
+    return;
+  }
+
+  const auto current = m_renderer->swapchain().extent();
+  if (!request->forceRecreation && request->extent.width == current.width &&
+      request->extent.height == current.height) {
+    return;
+  }
+
+  m_renderer->resize(request->extent.width, request->extent.height);
+  const auto actual = m_renderer->swapchain().extent();
+  m_scene->m_camera->resizeCamera(actual.width, actual.height);
 }
 
 Application::~Application()
@@ -59,9 +94,13 @@ Application::run()
   constexpr double fpsUpdateInterval = 1.0;
 
   GameEvent gameEvents = {};
+  auto& profiler = m_renderer->profiler();
+  profiler.resetStatistics(m_renderer->swapchain().extent());
 
   while (!m_window->shouldClose()) {
-    m_window->pollEvents();
+    profiler.beginCpuFrame();
+    profiler.measureCpu(FrameProfiler::Cpu::Events,
+                        [&] { m_window->pollEvents(); });
 
     if (m_window->shouldClose()) {
       break;
@@ -73,8 +112,13 @@ Application::run()
       lastFrameTime = resumeTime;
       lastFpsUpdateTime = resumeTime;
       frameCount = 0;
+      const auto extent = m_window->framebufferSize();
+      requestResize(extent.width, extent.height);
+      profiler.resetStatistics(m_renderer->swapchain().extent());
       continue;
     }
+
+    applyPendingResize();
 
     const auto frameStart = std::chrono::steady_clock::now();
     const std::chrono::duration<float> rawDelta = frameStart - lastFrameTime;
@@ -87,9 +131,18 @@ Application::run()
       m_window->setShouldClose(true);
     }
 
-    GameEvent::pollGameEvents(*m_window, gameEvents);
-    m_scene->update(deltaTime, gameEvents);
-    m_renderer->draw(m_scene->getRenderData());
+    const auto& renderData =
+      profiler.measureCpu(FrameProfiler::Cpu::Update, [&]() -> decltype(auto) {
+        GameEvent::pollGameEvents(*m_window, gameEvents);
+        m_scene->update(deltaTime, gameEvents);
+        return m_scene->getRenderData();
+      });
+    const bool frameComplete = m_renderer->draw(renderData);
+    if (!frameComplete) {
+      const auto extent = m_window->framebufferSize();
+      requestResize(extent.width, extent.height, true);
+    }
+    profiler.endCpuFrame(frameComplete);
 
     // FPS Counter via std::format
     frameCount++;

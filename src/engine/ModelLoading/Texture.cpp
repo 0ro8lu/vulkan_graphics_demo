@@ -1,50 +1,48 @@
+#include "engine/ModelLoading/Texture.h"
+
 #include "engine/Error.h"
 #include "engine/GpuAllocator.h"
-#include "engine/GpuDevice.h"
 #include "engine/ImmediateCommands.h"
-#include "engine/ModelLoading/Texture.h"
 #include "engine/SamplerCache.h"
 
+#include <cstring>
 #include <format>
 #include <stb_image.h>
 
-Texture::Texture(const GpuDevice& device,
-                 const GpuAllocator& allocator,
+Texture::Texture(const GpuAllocator& allocator,
                  const SamplerCache& samplerCache,
                  const ImmediateCommands& immediateCommands,
                  unsigned char* data,
-                 size_t size)
-  : m_device(&device)
-  , m_allocator(&allocator)
-  , m_immediateCommands(&immediateCommands)
+                 size_t size,
+                 SamplerType samplerType)
+  : m_samplerType(samplerType)
 {
   int texWidth, texHeight, texChannels;
 
-  stbi_uc* pixels = stbi_load_from_memory(
-    data, size, &texWidth, &texHeight, &texChannels, STBI_rgb_alpha);
+  stbi_uc* pixels = stbi_load_from_memory(data,
+                                          static_cast<int>(size),
+                                          &texWidth,
+                                          &texHeight,
+                                          &texChannels,
+                                          STBI_rgb_alpha);
   if (!pixels) {
     ReportFatalError(std::format("Failed to load image from memory: {}",
                                  stbi_failure_reason()));
   }
 
-  createTextureImageFromPixels(pixels, texWidth, texHeight);
-
+  createTextureImageFromPixels(
+    allocator, immediateCommands, pixels, texWidth, texHeight);
   stbi_image_free(pixels);
 
-  // Create the image view and sampler.
-  m_view = device.createImageView(
-    m_image, VK_FORMAT_R8G8B8A8_SRGB, 1, VK_IMAGE_ASPECT_COLOR_BIT);
-  m_sampler = samplerCache.get(SamplerType::LinearRepeat);
+  m_sampler = samplerCache.get(m_samplerType);
 }
 
-Texture::Texture(const GpuDevice& device,
-                 const GpuAllocator& allocator,
+Texture::Texture(const GpuAllocator& allocator,
                  const SamplerCache& samplerCache,
                  const ImmediateCommands& immediateCommands,
-                 std::string filePath)
-  : m_device(&device)
-  , m_allocator(&allocator)
-  , m_immediateCommands(&immediateCommands)
+                 std::string filePath,
+                 SamplerType samplerType)
+  : m_samplerType(samplerType)
 {
   int texWidth, texHeight, texChannels;
 
@@ -55,63 +53,59 @@ Texture::Texture(const GpuDevice& device,
       "Failed to load image file '{}': {}", filePath, stbi_failure_reason()));
   }
 
-  createTextureImageFromPixels(pixels, texWidth, texHeight);
-
+  createTextureImageFromPixels(
+    allocator, immediateCommands, pixels, texWidth, texHeight);
   stbi_image_free(pixels);
 
-  m_view = device.createImageView(
-    m_image, VK_FORMAT_R8G8B8A8_SRGB, 1, VK_IMAGE_ASPECT_COLOR_BIT);
-  m_sampler = samplerCache.get(SamplerType::LinearRepeat);
-}
-
-Texture::~Texture()
-{
-  cleanup();
+  m_sampler = samplerCache.get(m_samplerType);
 }
 
 void
-Texture::createTextureImageFromPixels(unsigned char* pixels,
-                                      int texWidth,
-                                      int texHeight)
+Texture::createTextureImageFromPixels(
+  const GpuAllocator& allocator,
+  const ImmediateCommands& immediateCommands,
+  unsigned char* pixels,
+  int texWidth,
+  int texHeight)
 {
-  VkDeviceSize imageSize = texWidth * texHeight * 4;
+  VkDeviceSize imageSize = static_cast<VkDeviceSize>(texWidth) * texHeight * 4;
 
-  // -------------------- STAGING BUFFER --------------------
-  VulkanBuffer stagingBuffer = m_allocator->createBuffer(
+  // Staging buffer is automatically destroyed when function exits via RAII!
+  VulkanBuffer stagingBuffer = allocator.createBuffer(
     imageSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, BufferType::STAGING_BUFFER);
 
-  memcpy(stagingBuffer.mapped, pixels, static_cast<size_t>(imageSize));
+  std::memcpy(stagingBuffer.mapped(), pixels, static_cast<size_t>(imageSize));
 
-  // Create the Vulkan image
-  m_image = m_allocator->createImage(texWidth,
-                                     texHeight,
-                                     VK_FORMAT_R8G8B8A8_SRGB,
-                                     1,
-                                     VK_IMAGE_TILING_OPTIMAL,
-                                     VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                       VK_IMAGE_USAGE_SAMPLED_BIT,
-                                     m_allocation);
+  // Allocates image and creates its primary image view automatically!
+  m_image = allocator.createImage({
+    .width = static_cast<uint32_t>(texWidth),
+    .height = static_cast<uint32_t>(texHeight),
+    .format = VK_FORMAT_R8G8B8A8_SRGB,
+    .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+  });
 
-  // Copy data from staging buffer to image
-  transitionImageLayout(
-    m_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-  copyBufferToImage(stagingBuffer,
-                    m_image,
+  transitionImageLayout(immediateCommands,
+                        m_image.image(),
+                        VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+  copyBufferToImage(immediateCommands,
+                    stagingBuffer.buffer(),
+                    m_image.image(),
                     static_cast<uint32_t>(texWidth),
                     static_cast<uint32_t>(texHeight));
-  transitionImageLayout(m_image,
+  transitionImageLayout(immediateCommands,
+                        m_image.image(),
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-  m_allocator->destroyBuffer(stagingBuffer);
 }
 
 void
-Texture::transitionImageLayout(VkImage image,
+Texture::transitionImageLayout(const ImmediateCommands& immediateCommands,
+                               VkImage image,
                                VkImageLayout oldLayout,
                                VkImageLayout newLayout)
 {
-  m_immediateCommands->execute([&](VkCommandBuffer commandBuffer) {
+  immediateCommands.execute([&](VkCommandBuffer commandBuffer) {
     VkImageMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     barrier.oldLayout = oldLayout;
@@ -163,12 +157,13 @@ Texture::transitionImageLayout(VkImage image,
 }
 
 void
-Texture::copyBufferToImage(VkBuffer buffer,
+Texture::copyBufferToImage(const ImmediateCommands& immediateCommands,
+                           VkBuffer buffer,
                            VkImage image,
                            uint32_t width,
                            uint32_t height)
 {
-  m_immediateCommands->execute([&](VkCommandBuffer commandBuffer) {
+  immediateCommands.execute([&](VkCommandBuffer commandBuffer) {
     VkBufferImageCopy region{};
     region.bufferOffset = 0;
     region.bufferRowLength = 0;
@@ -187,25 +182,4 @@ Texture::copyBufferToImage(VkBuffer buffer,
                            1,
                            &region);
   });
-}
-
-void
-Texture::cleanup()
-{
-  if (m_view != VK_NULL_HANDLE || m_image != VK_NULL_HANDLE) {
-    if (m_view != VK_NULL_HANDLE && m_device) {
-      m_device->destroyImageView(m_view);
-    }
-    if (m_image != VK_NULL_HANDLE && m_allocator) {
-      m_allocator->destroyImage(m_image, m_allocation);
-    }
-
-    m_view = VK_NULL_HANDLE;
-    m_sampler = VK_NULL_HANDLE;
-    m_image = VK_NULL_HANDLE;
-    m_allocation = VK_NULL_HANDLE;
-    m_device = nullptr;
-    m_allocator = nullptr;
-    m_immediateCommands = nullptr;
-  }
 }

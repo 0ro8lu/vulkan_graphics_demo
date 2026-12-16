@@ -2,6 +2,7 @@
 #include "engine/GpuDevice.h"
 #include "engine/ImmediateCommands.h"
 #include "engine/ModelLoading/Model.h"
+#include "engine/ResourceManager.h"
 #include "engine/SamplerCache.h"
 #include "engine/Skybox.h"
 #include "engine/VulkanCheck.h"
@@ -17,19 +18,15 @@
 
 VkDescriptorSetLayout Skybox::s_skyboxLayout = VK_NULL_HANDLE;
 
-Skybox::Skybox(const GpuDevice& device,
-               const GpuAllocator& allocator,
-               const SamplerCache& samplerCache,
-               const ImmediateCommands& immediateCommands,
+Skybox::Skybox(const ResourceManager& resourceManager,
                std::span<const std::string, 6> filePaths)
-  : m_device(device)
-  , m_allocator(allocator)
-  , m_samplerCache(samplerCache)
-  , m_immediateCommands(immediateCommands)
+  : m_device(resourceManager.m_device)
+  , m_allocator(resourceManager.m_allocator)
+  , m_samplerCache(resourceManager.m_samplerCache)
+  , m_immediateCommands(resourceManager.m_immediateCommands)
 {
   std::string modelPath = MODEL_PATH;
-  m_cube = std::make_unique<Model>(
-    modelPath + "cube.glb", device, allocator, samplerCache, immediateCommands);
+  m_cube = std::make_unique<Model>(modelPath + "cube.glb", resourceManager);
 
   int texWidth, texHeight, texChannels;
 
@@ -58,7 +55,7 @@ Skybox::Skybox(const GpuDevice& device,
     m_allocator.createBuffer(imageSize * 6,
                              VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                              BufferType::STAGING_BUFFER);
-  char* data = static_cast<char*>(stagingBuffer.mapped);
+  char* data = static_cast<char*>(stagingBuffer.mapped());
 
   std::array<size_t, 6> byteOffsets{};
   for (size_t i = 0; i < 6; ++i) {
@@ -68,51 +65,39 @@ Skybox::Skybox(const GpuDevice& device,
   }
 
   // -------------------- CREATE IMAGE --------------------
-  m_image = m_allocator.createImage(static_cast<uint32_t>(texWidth),
-                                    static_cast<uint32_t>(texHeight),
-                                    VK_FORMAT_R8G8B8A8_SRGB,
-                                    6,
-                                    VK_IMAGE_TILING_OPTIMAL,
-                                    VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                      VK_IMAGE_USAGE_SAMPLED_BIT,
-                                    m_imageAllocation,
-                                    VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT);
+  m_image = m_allocator.createImage({
+    .width = static_cast<uint32_t>(texWidth),
+    .height = static_cast<uint32_t>(texHeight),
+    .format = VK_FORMAT_R8G8B8A8_SRGB,
+    .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+    .layerCount = 6,
+    .flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
+    .viewType = VK_IMAGE_VIEW_TYPE_CUBE,
+  });
 
   // Copy data from staging buffer to image
-  transitionImageLayout(m_image,
+  transitionImageLayout(m_image.image(),
                         byteOffsets,
                         VK_IMAGE_LAYOUT_UNDEFINED,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-  copyBufferToImage(stagingBuffer.buffer,
-                    m_image,
+  copyBufferToImage(stagingBuffer.buffer(),
+                    m_image.image(),
                     byteOffsets,
                     static_cast<uint32_t>(texWidth),
                     static_cast<uint32_t>(texHeight));
-  transitionImageLayout(m_image,
+  transitionImageLayout(m_image.image(),
                         byteOffsets,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-  // -------------------- CREATE IMAGE VIEW --------------------
-  m_view = m_device.createImageView(m_image,
-                                    VK_FORMAT_R8G8B8A8_SRGB,
-                                    6,
-                                    VK_IMAGE_ASPECT_COLOR_BIT,
-                                    VK_IMAGE_VIEW_TYPE_CUBE);
-
   // -------------------- CREATE SAMPLER --------------------
   m_sampler = m_samplerCache.get(SamplerType::LinearClampToEdge);
-
-  m_allocator.destroyBuffer(stagingBuffer);
 
   setupDescriptors();
 }
 
 Skybox::~Skybox()
 {
-  m_device.destroyImageView(m_view);
-  m_allocator.destroyImage(m_image, m_imageAllocation);
-
   if (s_skyboxLayout != VK_NULL_HANDLE) {
     vkDestroyDescriptorSetLayout(m_device.device(), s_skyboxLayout, nullptr);
     s_skyboxLayout = VK_NULL_HANDLE;
@@ -268,7 +253,7 @@ Skybox::setupDescriptors()
   // -------------------- DESCRIPTOR SET --------------------
   VkDescriptorImageInfo cubemapImageInfo{};
   cubemapImageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  cubemapImageInfo.imageView = m_view;
+  cubemapImageInfo.imageView = m_image.view();
   cubemapImageInfo.sampler = m_sampler;
 
   std::array<VkWriteDescriptorSet, 1> descriptorWrites{};

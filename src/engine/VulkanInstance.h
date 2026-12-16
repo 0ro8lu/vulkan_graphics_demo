@@ -34,7 +34,9 @@ private:
   });
 
   static constexpr bool kEnableValidationLayers =
-#ifdef NDEBUG
+#if defined(GRAPHICS_DEMO_VALIDATION)
+    GRAPHICS_DEMO_VALIDATION != 0;
+#elif defined(NDEBUG)
     false;
 #else
     true;

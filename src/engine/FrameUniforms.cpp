@@ -25,13 +25,6 @@ FrameUniforms::FrameUniforms(const GpuDevice& device,
 
 FrameUniforms::~FrameUniforms()
 {
-  for (auto& frame : m_frames) {
-    destroyBuffer(frame.cameraBuffer);
-    destroyBuffer(frame.directionalLightBuffer);
-    destroyBuffer(frame.pointLightsBuffer);
-    destroyBuffer(frame.spotLightsBuffer);
-  }
-
   if (m_descriptorPool != VK_NULL_HANDLE) {
     vkDestroyDescriptorPool(m_device.device(), m_descriptorPool, nullptr);
     m_descriptorPool = VK_NULL_HANDLE;
@@ -56,12 +49,6 @@ VulkanBuffer
 FrameUniforms::createMappedBuffer(VkDeviceSize size, VkBufferUsageFlags usage)
 {
   return m_allocator.createBuffer(size, usage, BufferType::STAGING_BUFFER);
-}
-
-void
-FrameUniforms::destroyBuffer(VulkanBuffer& buffer) noexcept
-{
-  m_allocator.destroyBuffer(buffer);
 }
 
 void
@@ -192,7 +179,7 @@ FrameUniforms::createFrameResources()
         m_device.device(), &allocInfo, &frame.cameraDescriptorSet));
 
       VkDescriptorBufferInfo bufferInfo{
-        .buffer = frame.cameraBuffer.buffer,
+        .buffer = frame.cameraBuffer.buffer(),
         .offset = 0,
         .range = sizeof(CameraBuffer),
       };
@@ -222,17 +209,17 @@ FrameUniforms::createFrameResources()
         m_device.device(), &allocInfo, &frame.lightsDescriptorSet));
 
       VkDescriptorBufferInfo dirLightInfo{
-        .buffer = frame.directionalLightBuffer.buffer,
+        .buffer = frame.directionalLightBuffer.buffer(),
         .offset = 0,
         .range = sizeof(DirectionalLight),
       };
       VkDescriptorBufferInfo pointLightInfo{
-        .buffer = frame.pointLightsBuffer.buffer,
+        .buffer = frame.pointLightsBuffer.buffer(),
         .offset = 0,
         .range = sizeof(PointLight) * MAX_POINT_LIGHTS,
       };
       VkDescriptorBufferInfo spotLightInfo{
-        .buffer = frame.spotLightsBuffer.buffer,
+        .buffer = frame.spotLightsBuffer.buffer(),
         .offset = 0,
         .range = sizeof(SpotLight) * MAX_SPOT_LIGHTS,
       };
@@ -315,49 +302,49 @@ FrameUniforms::update(uint32_t frameIndex,
 
   // 1. Directional Light
   if (sceneRenderData.directionalLight != nullptr) {
-    std::memcpy(frame.directionalLightBuffer.mapped,
+    std::memcpy(frame.directionalLightBuffer.mapped(),
                 sceneRenderData.directionalLight,
                 sizeof(DirectionalLight));
   } else {
     std::memset(
-      frame.directionalLightBuffer.mapped, 0, sizeof(DirectionalLight));
+      frame.directionalLightBuffer.mapped(), 0, sizeof(DirectionalLight));
   }
 
   // 2. Point Lights
   if (!sceneRenderData.pointLights.empty()) {
     const size_t copySize =
       std::min(sceneRenderData.pointLights.size() * sizeof(PointLight),
-               static_cast<size_t>(frame.pointLightsBuffer.size));
-    std::memcpy(frame.pointLightsBuffer.mapped,
+               static_cast<size_t>(frame.pointLightsBuffer.size()));
+    std::memcpy(frame.pointLightsBuffer.mapped(),
                 sceneRenderData.pointLights.data(),
                 copySize);
-    if (copySize < frame.pointLightsBuffer.size) {
-      std::memset(static_cast<uint8_t*>(frame.pointLightsBuffer.mapped) +
+    if (copySize < frame.pointLightsBuffer.size()) {
+      std::memset(static_cast<uint8_t*>(frame.pointLightsBuffer.mapped()) +
                     copySize,
                   0,
-                  frame.pointLightsBuffer.size - copySize);
+                  frame.pointLightsBuffer.size() - copySize);
     }
   } else {
     std::memset(
-      frame.pointLightsBuffer.mapped, 0, frame.pointLightsBuffer.size);
+      frame.pointLightsBuffer.mapped(), 0, frame.pointLightsBuffer.size());
   }
 
   // 3. Spot Lights
   if (!sceneRenderData.spotLights.empty()) {
     const size_t copySize =
       std::min(sceneRenderData.spotLights.size() * sizeof(SpotLight),
-               static_cast<size_t>(frame.spotLightsBuffer.size));
-    std::memcpy(frame.spotLightsBuffer.mapped,
+               static_cast<size_t>(frame.spotLightsBuffer.size()));
+    std::memcpy(frame.spotLightsBuffer.mapped(),
                 sceneRenderData.spotLights.data(),
                 copySize);
-    if (copySize < frame.spotLightsBuffer.size) {
-      std::memset(static_cast<uint8_t*>(frame.spotLightsBuffer.mapped) +
+    if (copySize < frame.spotLightsBuffer.size()) {
+      std::memset(static_cast<uint8_t*>(frame.spotLightsBuffer.mapped()) +
                     copySize,
                   0,
-                  frame.spotLightsBuffer.size - copySize);
+                  frame.spotLightsBuffer.size() - copySize);
     }
   } else {
-    std::memset(frame.spotLightsBuffer.mapped, 0, frame.spotLightsBuffer.size);
+    std::memset(frame.spotLightsBuffer.mapped(), 0, frame.spotLightsBuffer.size());
   }
 
   // 4. Camera
@@ -367,7 +354,7 @@ FrameUniforms::update(uint32_t frameIndex,
       .proj = sceneRenderData.camera->getCameraProjectionMatrix(),
       .cameraPos = glm::vec4(sceneRenderData.camera->getCameraPos(), 1.0f),
     };
-    std::memcpy(frame.cameraBuffer.mapped, &cb, sizeof(CameraBuffer));
+    std::memcpy(frame.cameraBuffer.mapped(), &cb, sizeof(CameraBuffer));
   }
 }
 

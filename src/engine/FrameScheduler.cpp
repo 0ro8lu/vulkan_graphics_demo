@@ -1,12 +1,13 @@
 #include "engine/FrameScheduler.h"
 
-#include "engine/Error.h"
+#include "engine/FrameProfiler.h"
 #include "engine/GpuDevice.h"
 #include "engine/VulkanCheck.h"
 #include "engine/VulkanSwapchain.h"
 
-FrameScheduler::FrameScheduler(const GpuDevice& device)
+FrameScheduler::FrameScheduler(const GpuDevice& device, FrameProfiler& profiler)
   : m_device(device)
+  , m_profiler(profiler)
 {
   createCommandBuffers();
   createSyncObjects();
@@ -52,8 +53,8 @@ FrameScheduler::createCommandBuffers()
     .queueFamilyIndex = m_device.queueFamilies().graphicsFamily.value(),
   };
 
-  VK_CHECK(vkCreateCommandPool(
-    m_device.device(), &poolInfo, nullptr, &m_commandPool));
+  VK_CHECK(
+    vkCreateCommandPool(m_device.device(), &poolInfo, nullptr, &m_commandPool));
 
   std::array<VkCommandBuffer, MAX_FRAMES_IN_FLIGHT> cmdBuffers{};
   VkCommandBufferAllocateInfo allocInfo{
@@ -127,18 +128,24 @@ FrameScheduler::beginFrame(VulkanSwapchain& swapchain)
   const auto& currentSlot = m_slots[m_currentFrame];
 
   // 1. Wait for this in-flight slot's previous GPU execution to complete
-  VK_CHECK(vkWaitForFences(
-    m_device.device(), 1, &currentSlot.inFlightFence, VK_TRUE, UINT64_MAX));
+  m_profiler.measureCpu(FrameProfiler::Cpu::FenceWait, [&] {
+    VK_CHECK(vkWaitForFences(
+      m_device.device(), 1, &currentSlot.inFlightFence, VK_TRUE, UINT64_MAX));
+  });
+  m_profiler.collectGpu(m_currentFrame);
 
   // 2. Acquire next swapchain image
-  auto imageIndexOpt =
-    swapchain.acquireNextImage(currentSlot.imageAvailableSemaphore);
-  if (!imageIndexOpt) {
+  const auto acquiredImage =
+    m_profiler.measureCpu(FrameProfiler::Cpu::Acquire, [&] {
+      return swapchain.acquireNextImage(currentSlot.imageAvailableSemaphore);
+    });
+  if (!acquiredImage) {
     return std::nullopt;
   }
-  const uint32_t imageIndex = *imageIndexOpt;
+  const uint32_t imageIndex = acquiredImage->index;
 
   // 3. Reset and begin command buffer recording for this frame
+  FrameProfiler::CpuScope timer(m_profiler, FrameProfiler::Cpu::Recording);
   VK_CHECK(vkResetCommandBuffer(currentSlot.commandBuffer, 0));
 
   VkCommandBufferBeginInfo beginInfo{
@@ -152,6 +159,7 @@ FrameScheduler::beginFrame(VulkanSwapchain& swapchain)
     .backbuffer = swapchain.framebuffer(imageIndex),
     .currentFrame = m_currentFrame,
     .imageIndex = imageIndex,
+    .swapchainSuboptimal = acquiredImage->suboptimal,
   };
 }
 
@@ -161,14 +169,14 @@ FrameScheduler::submitFrame(VulkanSwapchain& swapchain,
 {
   const auto& currentSlot = m_slots[frameContext.currentFrame];
 
-  VK_CHECK(vkEndCommandBuffer(frameContext.commandBuffer));
+  m_profiler.measureCpu(FrameProfiler::Cpu::Recording, [&] {
+    VK_CHECK(vkEndCommandBuffer(frameContext.commandBuffer));
+  });
 
   const VkPipelineStageFlags waitStages[] = {
     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
   };
-  const VkSemaphore waitSemaphores[] = {
-    currentSlot.imageAvailableSemaphore
-  };
+  const VkSemaphore waitSemaphores[] = { currentSlot.imageAvailableSemaphore };
   const VkSemaphore signalSemaphores[] = {
     m_renderFinishedSemaphores[frameContext.imageIndex]
   };
@@ -185,15 +193,20 @@ FrameScheduler::submitFrame(VulkanSwapchain& swapchain,
   };
 
   // Reset fence immediately prior to queue submission
-  VK_CHECK(vkResetFences(m_device.device(), 1, &currentSlot.inFlightFence));
+  m_profiler.measureCpu(FrameProfiler::Cpu::Submit, [&] {
+    VK_CHECK(vkResetFences(m_device.device(), 1, &currentSlot.inFlightFence));
+    VK_CHECK(vkQueueSubmit(
+      m_device.graphicsQueue(), 1, &submitInfo, currentSlot.inFlightFence));
+  });
+  m_profiler.submitted(frameContext.currentFrame);
 
-  VK_CHECK(vkQueueSubmit(
-    m_device.graphicsQueue(), 1, &submitInfo, currentSlot.inFlightFence));
-
-  bool presentOk = swapchain.present(
-    frameContext.imageIndex,
-    m_renderFinishedSemaphores[frameContext.imageIndex]);
+  const bool presentOk =
+    m_profiler.measureCpu(FrameProfiler::Cpu::Present, [&] {
+      return swapchain.present(
+        frameContext.imageIndex,
+        m_renderFinishedSemaphores[frameContext.imageIndex]);
+    });
 
   m_currentFrame = (m_currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
-  return presentOk;
+  return presentOk && !frameContext.swapchainSuboptimal;
 }

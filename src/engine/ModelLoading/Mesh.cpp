@@ -34,13 +34,13 @@ Mesh::createDescriptorSet(VkDescriptorPool descriptorPool,
 
   VkDescriptorImageInfo diffuseImageInfo{};
   diffuseImageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  diffuseImageInfo.imageView = m_diffuseTexture.m_view;
-  diffuseImageInfo.sampler = m_diffuseTexture.m_sampler;
+  diffuseImageInfo.imageView = m_diffuseTexture.view();
+  diffuseImageInfo.sampler = m_diffuseTexture.sampler();
 
   VkDescriptorImageInfo specularImageInfo{};
   specularImageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  specularImageInfo.imageView = m_specularTexture.m_view;
-  specularImageInfo.sampler = m_specularTexture.m_sampler;
+  specularImageInfo.imageView = m_specularTexture.view();
+  specularImageInfo.sampler = m_specularTexture.sampler();
 
   std::array<VkWriteDescriptorSet, 2> descriptorWrites{};
 

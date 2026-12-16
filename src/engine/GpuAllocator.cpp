@@ -29,8 +29,12 @@ GpuAllocator::createBuffer(VkDeviceSize size,
                            VkBufferUsageFlags usage,
                            BufferType bufferType) const
 {
+  if (size == 0 || usage == 0) {
+    ReportFatalError("Buffer creation requires nonzero size and usage");
+  }
+
   VulkanBuffer result{};
-  result.size = size;
+  result.m_size = size;
 
   VkBufferCreateInfo bufferInfo{};
   bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -56,80 +60,67 @@ GpuAllocator::createBuffer(VkDeviceSize size,
   VK_CHECK(vmaCreateBuffer(m_allocator,
                            &bufferInfo,
                            &allocCreateInfo,
-                           &result.buffer,
-                           &result.allocation,
+                           &result.m_buffer,
+                           &result.m_allocation,
                            &allocInfo));
 
-  vmaSetAllocationName(m_allocator, result.allocation, "bufferAllocation");
-  result.mapped = allocInfo.pMappedData;
+  vmaSetAllocationName(m_allocator, result.m_allocation, "bufferAllocation");
+  result.m_mapped = allocInfo.pMappedData;
+  result.m_allocator = m_allocator;
   return result;
 }
 
-void
-GpuAllocator::destroyBuffer(VulkanBuffer& buffer) const noexcept
+VulkanImage
+GpuAllocator::createImage(const ImageCreateInfo& info) const
 {
-  if (buffer.buffer != VK_NULL_HANDLE) {
-    vmaDestroyBuffer(m_allocator, buffer.buffer, buffer.allocation);
-    buffer.buffer = VK_NULL_HANDLE;
-    buffer.allocation = VK_NULL_HANDLE;
-    buffer.mapped = nullptr;
-    buffer.size = 0;
+  if (info.width == 0 || info.height == 0 || info.layerCount == 0 ||
+      info.mipLevels == 0 || info.format == VK_FORMAT_UNDEFINED ||
+      info.usage == 0 || info.aspectFlags == 0) {
+    ReportFatalError("Invalid image creation parameters");
   }
-}
 
-void
-GpuAllocator::destroyBuffer(VkBuffer buffer,
-                            VmaAllocation allocation) const noexcept
-{
-  if (buffer != VK_NULL_HANDLE) {
-    vmaDestroyBuffer(m_allocator, buffer, allocation);
-  }
-}
+  VulkanImage result{};
+  result.m_extent = { info.width, info.height };
+  result.m_format = info.format;
+  result.m_allocator = m_allocator;
+  result.m_device = m_device.device();
 
-VkImage
-GpuAllocator::createImage(uint32_t width,
-                          uint32_t height,
-                          VkFormat format,
-                          uint32_t layerCount,
-                          VkImageTiling tiling,
-                          VkImageUsageFlags usage,
-                          VmaAllocation& allocation,
-                          VkImageCreateFlags imageCreateFlags,
-                          uint32_t mipLevels) const
-{
   VkImageCreateInfo imageInfo{};
   imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-  imageInfo.flags = imageCreateFlags;
+  imageInfo.flags = info.flags;
   imageInfo.imageType = VK_IMAGE_TYPE_2D;
-  imageInfo.extent.width = width;
-  imageInfo.extent.height = height;
+  imageInfo.extent.width = info.width;
+  imageInfo.extent.height = info.height;
   imageInfo.extent.depth = 1;
-  imageInfo.mipLevels = mipLevels;
-  imageInfo.arrayLayers = layerCount;
-  imageInfo.format = format;
-  imageInfo.tiling = tiling;
+  imageInfo.mipLevels = info.mipLevels;
+  imageInfo.arrayLayers = info.layerCount;
+  imageInfo.format = info.format;
+  imageInfo.tiling = info.tiling;
   imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-  imageInfo.usage = usage;
+  imageInfo.usage = info.usage;
   imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+
   imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
   VmaAllocationCreateInfo allocCreateInfo{};
   allocCreateInfo.usage = VMA_MEMORY_USAGE_AUTO;
   allocCreateInfo.flags = 0;
 
-  VkImage image = VK_NULL_HANDLE;
-  VK_CHECK(vmaCreateImage(
-    m_allocator, &imageInfo, &allocCreateInfo, &image, &allocation, nullptr));
+  VK_CHECK(vmaCreateImage(m_allocator,
+                          &imageInfo,
+                          &allocCreateInfo,
+                          &result.m_image,
+                          &result.m_allocation,
+                          nullptr));
 
-  vmaSetAllocationName(m_allocator, allocation, "imageAllocation");
-  return image;
-}
+  vmaSetAllocationName(m_allocator, result.m_allocation, "imageAllocation");
 
-void
-GpuAllocator::destroyImage(VkImage image,
-                           VmaAllocation allocation) const noexcept
-{
-  if (image != VK_NULL_HANDLE) {
-    vmaDestroyImage(m_allocator, image, allocation);
-  }
+  result.m_view = m_device.createImageView(result.m_image,
+                                           info.format,
+                                           info.layerCount,
+                                           info.aspectFlags,
+                                           info.viewType,
+                                           info.mipLevels);
+
+  return result;
 }

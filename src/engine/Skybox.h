@@ -12,14 +12,12 @@ class GpuDevice;
 class GpuAllocator;
 class SamplerCache;
 class ImmediateCommands;
+class ResourceManager;
 
 class Skybox
 {
 public:
-  Skybox(const GpuDevice& device,
-         const GpuAllocator& allocator,
-         const SamplerCache& samplerCache,
-         const ImmediateCommands& immediateCommands,
+  Skybox(const ResourceManager& resourceManager,
          std::span<const std::string, 6> filePaths);
   ~Skybox();
 
@@ -43,11 +41,8 @@ private:
 
   VkDescriptorPool m_descriptorPool = VK_NULL_HANDLE;
 
-  VkImage m_image = VK_NULL_HANDLE;
-  VkImageView m_view = VK_NULL_HANDLE;
+  VulkanImage m_image{};
   VkSampler m_sampler = VK_NULL_HANDLE;
-
-  VmaAllocation m_imageAllocation = VK_NULL_HANDLE;
 
   void transitionImageLayout(VkImage image,
                              std::span<const size_t> offsets,

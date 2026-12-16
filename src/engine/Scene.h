@@ -2,8 +2,8 @@
 
 #include "engine/Camera3D.h"
 #include "engine/Input.h"
-#include "engine/LightManager.h"
 #include "engine/ModelLoading/Model.h"
+#include "engine/ResourceManager.h"
 #include "engine/SceneRenderData.h"
 #include "engine/Skybox.h"
 
@@ -18,10 +18,9 @@ class ImmediateCommands;
 class Scene final
 {
 public:
-  Scene(const GpuDevice& device,
-        const GpuAllocator& allocator,
-        const SamplerCache& samplerCache,
-        const ImmediateCommands& immediateCommands);
+  // taking ownership of the resource manager
+  Scene(ResourceManager);
+
   ~Scene();
 
   void update(float deltaTime, const GameEvent& events) noexcept;
@@ -56,8 +55,5 @@ public:
   Scene& operator=(const Scene&) = delete;
 
 private:
-  const GpuDevice& m_device;
-  const GpuAllocator& m_allocator;
-  const SamplerCache& m_samplerCache;
-  const ImmediateCommands& m_immediateCommands;
+  ResourceManager m_resourceManager;
 };

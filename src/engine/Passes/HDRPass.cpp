@@ -188,26 +188,29 @@ HDRPass::draw(const FrameContext& frameContext)
 void
 HDRPass::recreateAttachments(int width, int height)
 {
-  m_brightSpotsAttachment->resize(width, height);
-  m_intermediateBloomAttachment->resize(width, height);
+  if (width <= 0 || height <= 0) {
+    return;
+  }
 
   vkDestroyFramebuffer(m_device.device(), m_brightPointFramebuffer, nullptr);
   vkDestroyFramebuffer(m_device.device(), m_horizontalBloomFramebuffer, nullptr);
 
+  m_brightSpotsAttachment->resize(width, height);
+  m_intermediateBloomAttachment->resize(width, height);
   createFrameBuffers();
 }
 
 // TODO: Should this be inside blinnphong?
 void
 HDRPass::updateDescriptors(
-  const std::unique_ptr<FramebufferAttachment>& blinnPhongAttachment)
+  const FramebufferAttachment& blinnPhongAttachment)
 {
   {
     VkDescriptorImageInfo imageInfo{};
     imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     imageInfo.imageView =
-      blinnPhongAttachment->getView(); // <= hdr attachment from blin-phong
-    imageInfo.sampler = blinnPhongAttachment->getSampler();
+      blinnPhongAttachment.getView(); // <= hdr attachment from blin-phong
+    imageInfo.sampler = blinnPhongAttachment.getSampler();
 
     VkWriteDescriptorSet descriptorWrite{};
     descriptorWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -305,7 +308,6 @@ HDRPass::createAttachments(uint32_t width, uint32_t height)
   brightInfo.layerCount = 1;
   brightInfo.usage =
     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-  brightInfo.device = &m_device;
   brightInfo.allocator = &m_allocator;
   brightInfo.samplerCache = &m_samplerCache;
   brightInfo.samplerAddressMode = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -318,7 +320,6 @@ HDRPass::createAttachments(uint32_t width, uint32_t height)
   intermInfo.layerCount = 1;
   intermInfo.usage =
     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-  intermInfo.device = &m_device;
   intermInfo.allocator = &m_allocator;
   intermInfo.samplerCache = &m_samplerCache;
   intermInfo.samplerAddressMode = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -356,9 +357,11 @@ HDRPass::createRenderPass(VkFormat swapchainImageFormat)
     std::array<VkSubpassDependency, 2> dependencies{};
     dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
     dependencies[0].dstSubpass = 0;
-    dependencies[0].srcStageMask =
-      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dependencies[0].srcAccessMask = 0;
+    // Finish previous-frame sampling before clearing this shared bloom image.
+    dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT |
+                                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     dependencies[0].dstStageMask =
       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
@@ -414,9 +417,11 @@ HDRPass::createRenderPass(VkFormat swapchainImageFormat)
     std::array<VkSubpassDependency, 2> dependencies{};
     dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
     dependencies[0].dstSubpass = 0;
-    dependencies[0].srcStageMask =
-      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dependencies[0].srcAccessMask = 0;
+    // Finish previous-frame sampling before clearing this shared bloom image.
+    dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT |
+                                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     dependencies[0].dstStageMask =
       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;

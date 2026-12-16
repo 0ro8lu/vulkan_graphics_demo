@@ -2,6 +2,7 @@
 
 #include "engine/FrameScheduler.h"
 #include "engine/FrameUniforms.h"
+#include "engine/FrameProfiler.h"
 #include "engine/GpuAllocator.h"
 #include "engine/GpuDevice.h"
 #include "engine/ImmediateCommands.h"
@@ -23,11 +24,21 @@ public:
   explicit Renderer(const Window& window);
   ~Renderer();
 
-  void draw(const SceneRenderData& sceneRenderData);
+  // Returns false when the application must request swapchain recreation.
+  [[nodiscard]] bool draw(const SceneRenderData& sceneRenderData);
   void waitIdle() const;
 
-  void buildRenderGraph();
-  void onResize(uint32_t width, uint32_t height);
+  // GPU services are available after construction. Scene currently creates
+  // layouts needed by the passes; initialize rendering once after scene setup.
+  void initializeRendering();
+  [[nodiscard]] bool isRenderingReady() const noexcept
+  {
+    return m_renderingReady;
+  }
+  // Applied by Application at the frame boundary, never from a window callback.
+  void resize(uint32_t width, uint32_t height);
+
+  [[nodiscard]] FrameProfiler& profiler() noexcept { return m_profiler; }
 
   Renderer(Renderer&&) = delete;
   Renderer& operator=(Renderer&&) = delete;
@@ -43,7 +54,10 @@ public:
     return *m_allocator;
   }
 
-  [[nodiscard]] SamplerCache& samplerCache() noexcept { return *m_samplerCache; }
+  [[nodiscard]] SamplerCache& samplerCache() noexcept
+  {
+    return *m_samplerCache;
+  }
   [[nodiscard]] const SamplerCache& samplerCache() const noexcept
   {
     return *m_samplerCache;
@@ -74,9 +88,12 @@ public:
   }
 
 private:
+  void requireRenderingReady() const;
+  bool m_renderingReady = false;
   std::unique_ptr<VulkanInstance> m_instance;
   VkSurfaceKHR m_surface{ VK_NULL_HANDLE };
   std::unique_ptr<GpuDevice> m_device;
+  [[no_unique_address]] FrameProfiler m_profiler;
   std::unique_ptr<GpuAllocator> m_allocator;
   std::unique_ptr<SamplerCache> m_samplerCache;
   std::unique_ptr<ImmediateCommands> m_immediateCommands;
